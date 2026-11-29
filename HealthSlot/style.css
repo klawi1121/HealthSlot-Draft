@@ -742,19 +742,20 @@ body.registration-page {
 
 .registration-page .registration-shell {
     width: 100%;
-    max-width: 1200px;
+    max-width: 1400px;
     min-width: 0;
 }
 
 .registration-page h1 {
     margin: 0 0 6px;
     font-size: 28px;
-    text-align: left;
+    text-align: center;
 }
 
 .registration-page header p {
     margin: 0 0 24px;
     color: var(--muted);
+    text-align: center;
 }
 
 .registration-page .error {
@@ -768,6 +769,10 @@ body.registration-page {
 
 .registration-page .button-row {
     margin-top: 16px;
+}
+
+.registration-page .card {
+    padding: 26px 30px;
 }
 
 /* ---------- Login page ---------- */
