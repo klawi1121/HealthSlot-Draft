@@ -3,64 +3,146 @@ include_once("session.php");
 require_csrf_post();
 include_once("connection.php");
 
-if(isset($_POST['sign_up'])){
-	$firstname = $_POST['fname'];
-	$mname = $_POST['mname'];
-	$lastname = $_POST['lname'];
-	$email = $_POST['email'];
-	$uname = $_POST['uname'];
-    $age = $_POST['age'];
-	$birthday = $_POST['birthday'];
-    $address = $_POST['address'];
-	$sex = $_POST['sex'];
-	$contactnum = $_POST['contactnum'];
+date_default_timezone_set('Asia/Manila');
 
-	$pword = $_POST['pword'];
-	$cpword = $_POST['cpword'];
-	if(empty($pword) || empty($cpword)){
-		$_SESSION['register_error'] = 'Error: Both password fields are required!';
-		header('Location: register.php');
-		exit();
-	}
-	elseif ($pword !== $cpword) {
-		$_SESSION['register_error'] = 'Error: Passwords do not match! Please try again.';
-		header('Location: register.php');
-		exit();
-	}
+if (!isset($_POST['sign_up'])) {
+    header('Location: register.php');
+    exit();
+}
 
-	$check_query = $conn->prepare("SELECT uname, email FROM resident_tbl WHERE uname = :uname OR email = :email LIMIT 1");
-	$check_query->execute([
-		':uname' => $uname,
-		':email' => $email
-	]);
-	$existing_record = $check_query->fetch(PDO::FETCH_ASSOC);
+// Reads a text field safely: a missing field or a tampered one (such as fname[]) becomes ''
+function post($key) {
+    $value = $_POST[$key] ?? '';
+    return is_string($value) ? trim($value) : '';
+}
 
-	if ($existing_record) {
-		if (strcasecmp($existing_record['uname'], $uname) === 0) {
-			$_SESSION['register_error'] = 'Error: Username is already registered!';
-		} elseif (strcasecmp($existing_record['email'], $email) === 0) {
-			$_SESSION['register_error'] = 'Error: Email address is already registered!';
-		}
-		header('Location: register.php');
-		exit(); 
-	}
+// Goes back to the form with the message. The typed values are kept,
+// but passwords and the photo are not.
+function fail($message) {
+    $old = [];
+    foreach (['fname', 'mname', 'lname', 'email', 'uname', 'birthday', 'address', 'sex', 'contactnum'] as $key) {
+        $old[$key] = post($key);
+    }
+    $_SESSION['register_error'] = $message;
+    $_SESSION['register_old'] = $old;
+    header('Location: register.php');
+    exit();
+}
 
-	$hashed_pword = password_hash($pword, PASSWORD_DEFAULT);
-	
-    $upload = $_FILES['pictureko'] ?? null;
-    if (!is_array($upload)
-        || ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK
+$fname = post('fname');
+$mname = post('mname');
+$lname = post('lname');
+$email = post('email');
+$uname = post('uname');
+$birthday = post('birthday');
+$address = post('address');
+$sex = post('sex');
+$contactnum = post('contactnum');
+
+// Passwords are not trimmed, spaces can be part of a password
+$pword = is_string($_POST['pword'] ?? null) ? $_POST['pword'] : '';
+$cpword = is_string($_POST['cpword'] ?? null) ? $_POST['cpword'] : '';
+
+// ---------- Required fields ----------
+if ($fname === '' || $lname === '' || $email === '' || $uname === '' || $birthday === '' ||
+    $address === '' || $sex === '' || $contactnum === '' || $pword === '' || $cpword === '') {
+    fail('Please fill in all required fields.');
+}
+
+// ---------- Names ----------
+$namePattern = '/^\p{L}[\p{L} .\'-]*$/u';
+if (!preg_match($namePattern, $fname) || !preg_match($namePattern, $lname) ||
+    ($mname !== '' && !preg_match($namePattern, $mname))) {
+    fail('Names can only contain letters, spaces, periods, hyphens and apostrophes.');
+}
+if (mb_strlen($fname) > 50 || mb_strlen($mname) > 50 || mb_strlen($lname) > 50) {
+    fail('A name is too long (maximum 50 characters).');
+}
+
+// ---------- Email and username ----------
+if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+    fail('Please enter a valid email address.');
+}
+if (mb_strlen($email) > 100) {
+    fail('The email address is too long (maximum 100 characters).');
+}
+if (!preg_match('/^[A-Za-z0-9_.]{4,30}$/', $uname)) {
+    fail('Username must be 4 to 30 characters: letters, numbers, underscore, or period.');
+}
+// "admin" belongs to the first administrator
+if (strcasecmp($uname, 'admin') === 0) {
+    fail('That username is reserved.');
+}
+
+// ---------- Birthday (age is worked out from it, so the two can never disagree) ----------
+$bd = DateTime::createFromFormat('!Y-m-d', $birthday);
+if (!$bd || $bd->format('Y-m-d') !== $birthday) {
+    fail('Please enter a valid birthday.');
+}
+$today = new DateTime('today');
+if ($bd > $today) {
+    fail('Your birthday cannot be in the future.');
+}
+$age = $bd->diff($today)->y;
+if ($age > 120) {
+    fail('Please enter a valid birthday.');
+}
+
+// ---------- Sex, address and contact number ----------
+if (!in_array($sex, ['male', 'female'], true)) {
+    fail('Invalid selection for sex.');
+}
+if (mb_strlen($address) > 100) {
+    fail('The address is too long (maximum 100 characters).');
+}
+if (!preg_match('/^\+?[0-9]{10,13}$/', $contactnum)) {
+    fail('Contact number must be 10 to 13 digits.');
+}
+
+// ---------- Password ----------
+if (strlen($pword) < 8) {
+    fail('Password must be at least 8 characters.');
+}
+if ($pword !== $cpword) {
+    fail('Passwords do not match. Please try again.');
+}
+
+// ---------- Username and email must be unused by residents, staff AND admins ----------
+$check = $conn->prepare("SELECT uname, email FROM resident_tbl WHERE uname = :u1 OR email = :e1
+                         UNION ALL
+                         SELECT uname, email FROM staff_tbl WHERE uname = :u2 OR email = :e2");
+$check->execute([':u1' => $uname, ':e1' => $email, ':u2' => $uname, ':e2' => $email]);
+$taken = $check->fetchAll(PDO::FETCH_ASSOC);
+
+foreach ($taken as $row) {
+    if (strcasecmp($row['uname'], $uname) === 0) {
+        fail('That username is already registered.');
+    }
+}
+if (count($taken) > 0) {
+    fail('That email address is already registered.');
+}
+
+// ---------- Photo (optional) ----------
+$newname = '';
+$target = '';
+$upload = $_FILES['pictureko'] ?? null;
+$hasPhoto = is_array($upload) && ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE;
+
+if ($hasPhoto) {
+    if (in_array($upload['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) {
+        fail('The photo is too large (maximum 1 MB).');
+    }
+    if ($upload['error'] !== UPLOAD_ERR_OK
         || !is_string($upload['name'] ?? null)
         || !is_string($upload['tmp_name'] ?? null)
         || !is_int($upload['size'] ?? null)) {
-        $_SESSION['register_error'] = 'Please choose a valid profile photo.';
-        header('Location: register.php');
-        exit();
+        fail('The photo could not be uploaded. Please try again.');
     }
 
-    $imgFile = $upload['name'] ?? '';
-    $tempName = $upload['tmp_name'] ?? '';
-    $imgSize = (int)($upload['size'] ?? 0);
+    $imgFile = $upload['name'];
+    $tempName = $upload['tmp_name'];
+    $imgSize = $upload['size'];
     $imgExt = strtolower(pathinfo($imgFile, PATHINFO_EXTENSION));
     $validTypes = [
         'jpg' => 'image/jpeg',
@@ -71,14 +153,10 @@ if(isset($_POST['sign_up'])){
     $imageInfo = is_uploaded_file($tempName) ? @getimagesize($tempName) : false;
 
     if (!isset($validTypes[$imgExt]) || $imageInfo === false || ($imageInfo['mime'] ?? '') !== $validTypes[$imgExt]) {
-        $_SESSION['register_error'] = 'Sorry, only valid jpg, png and gif images are allowed.';
-        header('Location: register.php');
-        exit();
+        fail('Only valid JPG, PNG and GIF photos are allowed.');
     }
     if ($imgSize <= 0 || $imgSize >= 1000000) {
-        $_SESSION['register_error'] = 'Sorry, file is too large';
-        header('Location: register.php');
-        exit();
+        fail('The photo is too large (maximum 1 MB).');
     }
 
     $directory = __DIR__ . DIRECTORY_SEPARATOR . 'pictures' . DIRECTORY_SEPARATOR;
@@ -88,39 +166,40 @@ if(isset($_POST['sign_up'])){
     } while (file_exists($target));
 
     if (!move_uploaded_file($tempName, $target)) {
-        $_SESSION['register_error'] = 'The photo could not be saved. Please try again.';
-        header('Location: register.php');
-        exit();
+        fail('The photo could not be saved. Please try again.');
     }
-
-    try {
-        $query = $conn->prepare("INSERT INTO resident_tbl (fname,mname,lname,email,uname,age,birthday,address,sex,contactnum,password,photo)
-            VALUES (:pname,:pmname,:plname,:pemail,:puname,:paage,:pbirthday,:paddress,:psex,:pcontactnum,:ppword,:pic)");
-        $query->execute([
-            ':pname' => $firstname,
-            ':pmname' => $mname,
-            ':plname' => $lastname,
-            ':pemail' => $email,
-            ':puname' => $uname,
-            ':paage' => $age,
-            ':pbirthday' => $birthday,
-            ':paddress' => $address,
-            ':psex' => $sex,
-            ':pcontactnum' => $contactnum,
-            ':ppword' => $hashed_pword,
-            ':pic' => $newname
-        ]);
-    } catch (PDOException $e) {
-        if (is_file($target)) {
-            unlink($target);
-        }
-        error_log('HealthSlot resident registration failed: ' . $e->getMessage());
-        $_SESSION['register_error'] = 'Could not create the account. Please try again.';
-        header('Location: register.php');
-        exit();
-    }
-
-    header('Location: login.php');
-    exit();
 }
-?>
+
+// ---------- Save ----------
+try {
+    $query = $conn->prepare("INSERT INTO resident_tbl (fname, mname, lname, email, uname, age, birthday, address, sex, contactnum, password, photo)
+        VALUES (:fname, :mname, :lname, :email, :uname, :age, :birthday, :address, :sex, :contactnum, :password, :photo)");
+    $query->execute([
+        ':fname' => $fname,
+        ':mname' => $mname,
+        ':lname' => $lname,
+        ':email' => $email,
+        ':uname' => $uname,
+        ':age' => $age,
+        ':birthday' => $birthday,
+        ':address' => $address,
+        ':sex' => $sex,
+        ':contactnum' => $contactnum,
+        ':password' => password_hash($pword, PASSWORD_DEFAULT),
+        ':photo' => $newname
+    ]);
+} catch (PDOException $e) {
+    if ($target !== '' && is_file($target)) {
+        unlink($target);
+    }
+    // 1062 = duplicate entry (someone registered the same username or email a moment ago)
+    if ((int)($e->errorInfo[1] ?? 0) === 1062) {
+        fail('That username or email is already registered.');
+    }
+    error_log('HealthSlot resident registration failed: ' . $e->getMessage());
+    fail('Could not create the account. Please try again.');
+}
+
+unset($_SESSION['register_error'], $_SESSION['register_old']);
+header('Location: login.php?registered=1');
+exit();
